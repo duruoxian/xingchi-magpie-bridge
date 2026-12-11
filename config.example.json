@@ -1,0 +1,18 @@
+{
+  "apiKey": "",
+  "upstream": "https://api.xingchiapi.com",
+  "ua": "ZCode/1.0",
+  "port": 18445,
+  "stripWatermark": false,
+  "turnGuard": {
+    "enabled": true,
+    "maxTurns": 85,
+    "keepRecentTurns": 30,
+    "maxDigestChars": 12000
+  },
+  "checkin": {
+    "enabled": true,
+    "windowStart": 8,
+    "windowEnd": 23
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "xingchi-magpie-bridge",
+  "version": "0.1.1",
+  "type": "module",
+  "description": "星驰 API 公益站 Magpie provider plugin：Responses 流式桥接、百轮守护和可选每日签到",
+  "main": "index.mjs",
+  "exports": "./index.mjs",
+  "license": "MIT",
+  "author": "duruoxian",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/duruoxian/xingchi-magpie-bridge.git"
+  },
+  "homepage": "https://github.com/duruoxian/xingchi-magpie-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/duruoxian/xingchi-magpie-bridge/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "provider",
+    "xingchi",
+    "星驰"
+  ],
+  "magpie": {
+    "name": "星驰 API 桥",
+    "summary": {
+      "zh": "星驰 API 公益站：Responses 流式桥接、百轮守护和可选每日签到。",
+      "en": "Xingchi API provider bridge with streaming Responses, turn-limit compaction and optional daily check-in."
+    },
+    "icon": "https://xingchiapi.com/logo.svg"
+  },
+  "files": [
+    "index.mjs",
+    "bridge.mjs",
+    "turn-guard.mjs",
+    "checkin.mjs",
+    "login.mjs",
+    "switch-to-bridge.mjs",
+    "config.example.json",
+    "assets/",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "start": "node bridge.mjs",
+    "test": "node --test"
+  }
+}
