@@ -6,3 +6,4 @@ config.json
 *.tgz
 xingchi-panel.json
 watermark_sample.txt
+folded/

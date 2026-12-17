@@ -1,6 +1,6 @@
 {
   "name": "xingchi-magpie-bridge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "星驰 API 公益站 Magpie provider plugin：Responses 流式桥接、百轮守护和可选每日签到",
   "main": "index.mjs",
@@ -48,6 +48,6 @@
   ],
   "scripts": {
     "start": "node bridge.mjs",
-    "test": "node --test"
+    "test": "node --test --test-timeout=60000"
   }
 }

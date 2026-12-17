@@ -3,16 +3,29 @@
   "upstream": "https://api.xingchiapi.com",
   "ua": "ZCode/1.0",
   "port": 18445,
+  "maxRequestBodyBytes": 268435456,
   "stripWatermark": false,
+  "retry": {
+    "maxAttempts": 4,
+    "backoffMs": [
+      5000,
+      15000,
+      30000
+    ],
+    "jitterMs": 1000,
+    "heartbeatMs": 15000,
+    "maxBufferBytes": 134217728
+  },
   "turnGuard": {
     "enabled": true,
     "maxTurns": 85,
     "keepRecentTurns": 30,
-    "maxDigestChars": 12000
+    "maxDigestChars": 18000
   },
   "checkin": {
     "enabled": true,
     "windowStart": 8,
     "windowEnd": 23
-  }
+  },
+  "modelsRefreshMs": 300000
 }

@@ -8,7 +8,10 @@ import { checkin, loadPanel, savePanel, beijingDay } from "./checkin.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const configPath = path.join(HERE, "config.json");
-const conf = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, "utf-8")) : {};
+let conf = {};
+try {
+  conf = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, "utf-8")) : {};
+} catch {}
 const PORT = process.env.XINGCHI_BRIDGE_PORT || String(conf.port || "18445");
 const API_KEY = process.env.XINGCHI_API_KEY || conf.apiKey;
 const CHECKIN = { enabled: true, windowStart: 8, windowEnd: 23, ...(conf.checkin || {}) };
@@ -29,15 +32,30 @@ async function probe() {
 
 function launch() {
   if (child && child.exitCode === null) return;
-  child = spawn(process.execPath, [path.join(HERE, "bridge.mjs")], {
+  // 把桥的 stdout/stderr 接进 bridge.log，别再用 "ignore" 把日志丢掉
+  let out = "ignore";
+  try {
+    out = fs.openSync(path.join(HERE, "bridge.log"), "a");
+  } catch {}
+  const spawned = spawn(process.execPath, [path.join(HERE, "bridge.mjs")], {
     env: { ...process.env, XINGCHI_BRIDGE_PORT: PORT, XINGCHI_API_KEY: API_KEY },
-    stdio: "ignore",
+    stdio: ["ignore", out, out],
     windowsHide: true,
   });
-  child.on("exit", () => {
-    child = null;
+  child = spawned;
+  if (typeof out === "number") {
+    try {
+      fs.closeSync(out);
+    } catch {}
+  }
+  spawned.on("error", (err) => {
+    console.log(`[bridge] 启动失败: ${err?.message || err}`);
+    if (child === spawned) child = null;
   });
-  child.unref();
+  spawned.on("exit", () => {
+    if (child === spawned) child = null;
+  });
+  spawned.unref();
 }
 
 async function watchBridge() {

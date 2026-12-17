@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const PANEL_BASE = process.env.XINGCHI_PANEL || "https://xingchiapi.com";
 const UA =
@@ -34,9 +35,15 @@ export function loadPanel() {
 export function savePanel(p) {
   const file = panelPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
+  // 唯一临时文件名，避免插件和计划任务并发 savePanel 时互相覆盖/改名失败
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(p, null, 2), "utf-8");
-  fs.renameSync(tmp, file);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
   try {
     fs.chmodSync(file, 0o600);
   } catch {}
@@ -86,16 +93,19 @@ async function refreshSession(p) {
   return true;
 }
 
+async function requestWithRefresh(p, pth, options = {}) {
+  let result = await panelRequest(p, pth, { ...options, token: p.accessToken });
+  if (result.status === 401 && (await refreshSession(p))) {
+    result = await panelRequest(p, pth, { ...options, token: p.accessToken });
+  }
+  return result;
+}
+
 /** 读签到状态；令牌过期会自动刷新一次。 */
 export async function status(p = loadPanel()) {
   if (!p?.accessToken) return { outcome: "no-token", message: "没有面板令牌，先跑 node login.mjs" };
-  let r = await panelRequest(p, "/user/checkin", { token: p.accessToken });
-  if (r.status === 401) {
-    if (!(await refreshSession(p))) {
-      return { outcome: "no-token", message: "面板会话已过期，刷新失败，需要重新登录" };
-    }
-    r = await panelRequest(p, "/user/checkin", { token: p.accessToken });
-  }
+  const r = await requestWithRefresh(p, "/user/checkin");
+  if (r.status === 401) return { outcome: "no-token", message: "面板会话已过期，刷新失败，需要重新登录" };
   if (!r.ok) return { outcome: "error", message: r.message || `HTTP ${r.status}` };
   return { outcome: "ok", state: r.data || {} };
 }
@@ -111,10 +121,7 @@ export async function checkin(p = loadPanel()) {
     return { outcome: "done", message: `今天已签到（累计 ${st.total_count ?? "?"} 次）`, state: st };
   }
 
-  let r = await panelRequest(p, "/user/checkin", { method: "POST", token: p.accessToken });
-  if (r.status === 401 && (await refreshSession(p))) {
-    r = await panelRequest(p, "/user/checkin", { method: "POST", token: p.accessToken });
-  }
+  const r = await requestWithRefresh(p, "/user/checkin", { method: "POST" });
   if (r.ok) {
     const amount = r.data?.amount ?? st.amount;
     return { outcome: "claimed", message: `签到成功，获得 ${amount ?? 0} 额度`, amount, state: r.data?.status ?? st };
@@ -130,7 +137,11 @@ export function beijingDay(d = new Date()) {
   return d.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` || process.argv[1]?.endsWith("checkin.mjs")) {
+let isMain = false;
+try {
+  if (process.argv[1]) isMain = import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+} catch {}
+if (isMain || process.argv[1]?.endsWith("checkin.mjs")) {
   const arg = process.argv[2] || "--once";
   // --jitter [秒]：计划任务用，随机等 0~N 秒再打，别每天同一秒请求
   const ji = process.argv.indexOf("--jitter");
@@ -152,8 +163,10 @@ if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` || proc
       const line = `[${new Date().toISOString()}] ${beijingDay()} ${r.outcome}: ${r.message || ""}`;
       console.log(line);
       if (r.state) console.log(JSON.stringify(r.state, null, 2));
-      p.lastRun = { at: new Date().toISOString(), day: beijingDay(), outcome: r.outcome, message: r.message };
-      savePanel(p);
+      if (arg !== "--status") {
+        p.lastRun = { at: new Date().toISOString(), day: beijingDay(), outcome: r.outcome, message: r.message };
+        savePanel(p);
+      }
       process.exitCode = r.outcome === "error" || r.outcome === "no-token" ? 1 : 0;
     } catch (e) {
       console.error("签到异常:", e?.message || e);

@@ -5,6 +5,12 @@
 // 摘要逻辑移植自 q80480305/xingchi-turn-guard（MIT），改为在桥的
 // Responses 请求体上工作：提取目标/计划/用户指令/改动文件/子代理结论/
 // 工具命令记录，并用固定步长锚点保证前缀稳定、prompt cache 能命中。
+//
+// 折叠不再销毁原文：每次折叠都会把被折掉的原始条目（含工具输出、reasoning）
+// 落盘成 JSONL，摘要里留文件路径，模型需要旧细节时可以直接用 shell 回读。
+import fs from "node:fs";
+import path from "node:path";
+
 const MODEL_TYPES = new Set([
   "reasoning",
   "function_call",
@@ -42,6 +48,8 @@ export const DEFAULTS = {
   maxTurns: 85,
   keepRecentTurns: 30,
   maxDigestChars: 18000,
+  // 折叠原文的落盘目录；留空表示不落盘（纯内存折叠，测试用）
+  dumpDir: "",
 };
 
 function isModelItem(it) {
@@ -149,6 +157,56 @@ function summarizeToolOutput(rawOutput) {
   const snippet = cleanInlineText(body.replace(/\s+/g, " "), 160);
   if (exitTag && snippet) return `${exitTag} | ${snippet}`;
   return exitTag || snippet;
+}
+
+/**
+ * 把被折叠掉的原始条目落盘，返回 { file, bytes, items } 或 null。
+ * 目的：折叠只影响「模型这次能直接看到什么」，原始记录不销毁，
+ * 摘要里给出路径，模型需要细节时可以自己读回来。
+ */
+function dumpFolded(folded, meta, dir) {
+  if (!dir || !Array.isArray(folded) || folded.length === 0) return null;
+  let payload;
+  try {
+    payload = folded.map((it) => JSON.stringify(it)).join("\n") + "\n";
+  } catch {
+    return null;
+  }
+  const bytes = Buffer.byteLength(payload, "utf-8");
+  if (bytes > 64 * 1024 * 1024) return null; // 单次超过 64MB 就不落盘，避免撑爆磁盘
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const base = path.join(dir, `folded-e${meta.epoch}-${stamp}`);
+    let file = `${base}.jsonl`;
+    for (let i = 1; ; i++) {
+      try {
+        fs.writeFileSync(file, payload, { flag: "wx" });
+        break;
+      } catch (err) {
+        if (err.code !== "EEXIST" || i > 20) throw err;
+        file = `${base}-${i}.jsonl`;
+      }
+    }
+    // 只留最近 20 份，避免长期运行把磁盘堆满
+    try {
+      // 不同线程的 epoch 不能比较。按文件名中的 UTC 时间排序，给本次原文留一个位置。
+      const current = path.basename(file);
+      const others = fs.readdirSync(dir)
+        .filter((name) => name !== current)
+        .map((name) => /^folded-e\d+-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-(\d+))?\.jsonl$/.exec(name))
+        .filter(Boolean)
+        .sort((a, b) => b[1].localeCompare(a[1]) || Number(b[2] || 0) - Number(a[2] || 0));
+      for (const [name] of others.slice(19)) {
+        try {
+          fs.unlinkSync(path.join(dir, name));
+        } catch {}
+      }
+    } catch {}
+    return { file, bytes, items: folded.length };
+  } catch {
+    return null;
+  }
 }
 
 function buildDigest(folded, meta, maxChars) {
@@ -261,9 +319,10 @@ function buildDigest(folded, meta, maxChars) {
   const available = maxChars - footer.length;
   if (available < opening.length) return null;
 
-  let full = sections.join("\n\n");
-  if (full.length > available) full = full.slice(0, available);
-  return full + footer;
+  // 先给完整路径留空间，极小预算下不输出残缺的文件名。
+  const link = meta.dump ? `\n\n## 已折叠原文（JSONL）\n${meta.dump.file}` : "";
+  const suffix = opening.length + link.length <= available ? link : "";
+  return sections.join("\n\n").slice(0, available - suffix.length) + suffix + footer;
 }
 
 /**
@@ -325,7 +384,8 @@ export function compactResponses(body, options = {}) {
 
   const preservedInstructions = folded.filter((it) => it?.role === "system" || it?.role === "developer");
   const keptTurns = totalTurns - cutTurns;
-  const digest = buildDigest(folded, { epoch, cutTurns, totalTurns, keptTurns }, opts.maxDigestChars);
+  const dump = dumpFolded(folded, { epoch, cutTurns }, opts.dumpDir);
+  const digest = buildDigest(folded, { epoch, cutTurns, totalTurns, keptTurns, dump }, opts.maxDigestChars);
   if (digest === null) return null;
   const digestItem = { type: "message", role: "user", content: [{ type: "input_text", text: digest }] };
 
@@ -334,5 +394,5 @@ export function compactResponses(body, options = {}) {
     next.prompt_cache_key = `${next.prompt_cache_key}-tg${epoch}`;
   }
 
-  return { body: next, totalTurns, keptTurns, epoch, cutTurns };
+  return { body: next, totalTurns, keptTurns, epoch, cutTurns, dump };
 }

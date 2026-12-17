@@ -24,8 +24,8 @@ magpie plugin add github:duruoxian/xingchi-magpie-bridge
 
 - Chat Completions 地址：`http://127.0.0.1:18445/v1`
 - Responses 地址：`http://127.0.0.1:18445/v1`
-- 模型：选择你账号实际可用的模型，例如 `gpt-6.1-sol`。
-- API 优先使用 Responses：`magpie model api xingchi/gpt-6.1-sol responses`。
+- 模型：选择你账号实际可用的模型，例如 `gpt-6.3-astra`。
+- API 优先使用 Responses：`magpie model api xingchi/gpt-6.3-astra responses`。
 
 请求中的 API Key 会原样转发，不需要把密钥写进插件目录。没有 `config.json` 也可以正常加载；只有想修改端口、守护参数或设置备用密钥时，才把 `config.example.json` 复制为同目录的 `config.json`。
 
@@ -62,7 +62,7 @@ npm 安装跟随 npm 的最新版本；GitHub 安装跟随远程默认分支。�
 
 | 文件 | 作用 |
 |---|---|
-| `bridge.mjs` | 转发桥（零依赖 Node）：转协议、补流式、UA 回退、百轮守护、可选洗水印 |
+| `bridge.mjs` | 转发桥（零依赖 Node）：转协议、补流式、临时上游错误退避重试、完整 SSE 交付、UA 回退、百轮守护、可选洗水印 |
 | `turn-guard.mjs` | 百轮守护：把老历史折叠成结构化摘要（移植自 `q80480305/xingchi-turn-guard`，MIT） |
 | `checkin.mjs` | 每日签到：`GET/POST /api/v1/user/checkin`，用网页 JWT |
 | `login.mjs` | 起一个干净浏览器窗口，登录后用 CDP 取 `auth_token`/`refresh_token` |
@@ -75,13 +75,39 @@ npm 安装跟随 npm 的最新版本；GitHub 安装跟随远程默认分支。�
 
 星驰按「会话里模型回复的轮数」计数，满 100 轮直接拒。守护在桥里做三件事：
 
-1. **提前折叠**：超过 `maxTurns`（默认 85）就把最早的 `maxTurns - keepRecentTurns` 轮折成摘要，保留系统提示、原始任务、最近 30 轮完整工具链。
+1. **提前折叠**：超过 `maxTurns`（默认 85）就把老轮次按固定步长折成摘要，保留系统提示、原始任务、最近 `keepRecentTurns` 轮完整工具链（固定步长下实际保留会略多于该值）。
 2. **摘要保留关键信息**：目标 / 计划 / 用户中途指令 / `apply_patch` 改过的文件清单 / 子代理结论 / 最近 25 条工具命令。
 3. **撞墙救援**：万一还是被上游拒了（`session_turn_limit_exceeded`），强制折叠到 `keepRecentTurns + 5` 再重试一次。
 
 折叠点用固定步长，前缀保持稳定，`prompt_cache_key` 跟着换代，尽量不打断缓存命中。
 
 实测：120 轮历史 → 折叠成 65 轮，上游 200；关掉守护直接发 120 轮 → `400 已回复 105 轮`；走救援路径 → 折叠成 35 轮，200。
+
+### 折叠不销毁原文：落盘 + 回读
+
+折叠只影响「模型这次能直接看到什么」，原始条目不会被丢掉：
+
+- 每次折叠把被折掉的条目原样写成 JSONL，落在 `<仓库>/folded/folded-e{epoch}-{时间}.jsonl`（可用 `turnGuardDumpDir` 改路径，`folded/` 已在 `.gitignore` 里）。
+- 摘要末尾会附一节「已折叠轮次的完整原文」，给出文件绝对路径、条目数和大小，并提示模型需要旧细节时用 shell 回读——`exec` / `apply_patch` 这种完整权限下它是真的能读到的。
+- 单次折叠超过 64MB 就不落盘（避免撑爆磁盘），摘要里也不会出现路径。
+
+### 日志
+
+桥自己写 `<仓库>/bridge.log`（`*.log` 已在 `.gitignore` 里，超过 5MB 自动清空重写）：
+
+```
+[2026-12-14T05:10:40.857Z] [turn-guard] 101 -> 71 轮（第 1 段，折叠 30 轮） 原文=...\folded\folded-e1-....jsonl
+```
+
+Magpie 的插件入口还会把桥的 stdout/stderr 接到同一个文件，所以崩溃输出也在里面。以前用 `stdio: "ignore"`，日志是直接扔掉的。
+
+### 上游不走 fetch
+
+`fetch` 有隐藏的响应头超时——**Node（undici）300 秒、bun 360 秒**，实测到的。星驰是攒完整段回复才发响应头，20 万 token 的请求经常超过这个数，用 fetch 会在桥这一层先断掉。
+
+所以上游调用改成 `node:http` / `node:https` 直连，超时由 `upstreamIdleTimeoutMs` 控制（默认 30 分钟静默才断），node 和 bun 都支持。实测延迟 380 秒才发响应头的上游，桥能正常等到并转发。
+
+（`/v1/models` 和 `/v1/usage` 这两个轻量 GET 仍用 `fetch`，带 30 秒超时。）
 
 ## 每日签到
 
@@ -160,7 +186,7 @@ xingchi.responses = http://127.0.0.1:18445/v1
 模型通过 Magpie 的 API 选项明确使用 Responses，避免来回转换协议：
 
 ```bash
-magpie model api xingchi/gpt-6.1-sol responses
+magpie model api xingchi/gpt-6.3-astra responses
 ```
 
 额度卡片不用动，仍然直连 `https://api.xingchiapi.com/v1/usage`。
@@ -176,13 +202,19 @@ magpie model api xingchi/gpt-6.1-sol responses
   "ua": "ZCode/1.0",
   "port": 18445,
   "stripWatermark": false,
-  "turnGuard": { "enabled": true, "maxTurns": 85, "keepRecentTurns": 30, "maxDigestChars": 12000 },
+  "turnGuard": { "enabled": true, "maxTurns": 85, "keepRecentTurns": 30, "maxDigestChars": 18000 },
   "checkin": { "enabled": true, "windowStart": 8, "windowEnd": 23 }
 }
 ```
 
 环境变量覆盖（调试用）：`XINGCHI_BRIDGE_PORT`、`XINGCHI_UPSTREAM`、`XINGCHI_UA`、
-`XINGCHI_API_KEY`、`XINGCHI_STRIP_WM=1`、`XINGCHI_TG_OFF=1`、`XINGCHI_TG_MAX=85`。
+`XINGCHI_API_KEY`、`XINGCHI_STRIP_WM=1`、`XINGCHI_TG_OFF=1`、`XINGCHI_TG_MAX=85`、
+`XINGCHI_RETRY_MAX_ATTEMPTS`、`XINGCHI_RETRY_BACKOFF_MS`（逗号分隔毫秒）、
+`XINGCHI_RETRY_JITTER_MS`、`XINGCHI_SSE_HEARTBEAT_MS`、`XINGCHI_SSE_MAX_BUFFER_BYTES`、`XINGCHI_MAX_BODY_BYTES`（默认 256 MiB，超限返回 413）、`XINGCHI_MODEL`、`XINGCHI_ALLOWED_MODELS`（逗号分隔）、`XINGCHI_MODELS_REFRESH_MS`。
+
+### 模型列表自动跟随上游
+
+桥启动时、每 `modelsRefreshMs`（默认 5 分钟）以及每次被请求 `GET /v1/models` 时，都会从星驰 `GET /v1/models` 刷新当前可用模型。请求里的 `model` 在最新列表里就原样转发，不在列表才改写成 `modelAlias`（`modelAlias` 也不在列表时用列表第一个）。所以站方换模型后，在 Magpie 里点「重新获取模型」→ 勾选模型 → 保存即可，不用改桥配置；`allowedModels`/`modelAlias` 只在上游列表还没取到时兜底。
 
 ## 多账号 / 多密钥
 
@@ -195,7 +227,7 @@ magpie model api xingchi/gpt-6.1-sol responses
 - **输出可能有零宽水印**（`U+2063` + 48 位 `U+200B/U+200C`）。2026-12-09 复测时短回复和 250 字回复都没抓到，
   可能站点已调整；`stripWatermark: true` 打开后会从流式 delta 里剔掉这些字符。
 - **每次调用 `prompt_tokens` 约 4200**：站方塞了固定前缀，按次计费偏贵。
-- **上游偶发 `Upstream request failed`**：站方渠道不稳，重试即可。
+- **上游偶发 `Upstream request failed`**：桥默认最多尝试 4 次，退避为 5 秒、15 秒、30 秒并带最多 1 秒抖动；Responses 流要收到终止事件后才交给客户端，半截流会在桥内丢弃并重发。完整响应会暂存在桥内，默认上限 128 MiB；非流式/chat 超限返回 502，流式在已发 200 头后超限以 `event: error` 结束。
 - **key 必须在 `GPT公益` 分组**，否则钱包余额不可用（`Astra` 分组要专属额度）。
 - **`provider set` 会清掉 `headers`**：如果切回直连后报 `403 client_not_allowed`，补回
   `magpie provider set xingchi header.User-Agent=ZCode/1.0`。

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { compactResponses, countTurns, DEFAULTS } from "./turn-guard.mjs";
 
@@ -35,6 +38,39 @@ test("truncated digests retain the continuation requirements within the characte
     assert.match(digest, /^<turn-guard epoch="1" folded_turns="1\.\.55" kept_turns="31">\n/);
     assert.ok(digest.endsWith(FOOTER), `continuation requirements missing at ${maxDigestChars} characters`);
   }
+});
+
+test("folded JSONL retention keeps the newest file across epochs", (t) => {
+  const dumpDir = mkdtempSync(path.join(tmpdir(), "xingchi-folded-"));
+  t.after(() => rmSync(dumpDir, { recursive: true, force: true }));
+  for (let day = 1; day <= 20; day++) {
+    const date = String(day).padStart(2, "0");
+    writeFileSync(path.join(dumpDir, `folded-e9-2020-01-${date}T00-00-00-000Z.jsonl`), "{}\n");
+  }
+  const result = compactResponses(history(86), { dumpDir });
+  assert.ok(existsSync(result.dump.file));
+  assert.equal(readdirSync(dumpDir).length, 20);
+  assert.ok(!existsSync(path.join(dumpDir, "folded-e9-2020-01-01T00-00-00-000Z.jsonl")));
+});
+
+test("two folds at the same time never overwrite each other", (t) => {
+  const dumpDir = mkdtempSync(path.join(tmpdir(), "xingchi-collision-"));
+  t.after(() => rmSync(dumpDir, { recursive: true, force: true }));
+  t.mock.method(Date.prototype, "toISOString", () => "2026-12-14T01:02:03.004Z");
+  const first = compactResponses(history(86, "one"), { dumpDir });
+  const second = compactResponses(history(86, "two"), { dumpDir });
+  assert.notEqual(first.dump.file, second.dump.file);
+  assert.equal(readdirSync(dumpDir).length, 2);
+});
+
+test("a long digest keeps the complete path and the continuation footer", (t) => {
+  const dumpDir = mkdtempSync(path.join(tmpdir(), "xingchi-path-"));
+  t.after(() => rmSync(dumpDir, { recursive: true, force: true }));
+  const result = compactResponses(history(86, "detail ".repeat(100)), { dumpDir, maxDigestChars: 512 });
+  const digest = digestText(result);
+  assert.ok(digest.includes(result.dump.file));
+  assert.ok(digest.length <= 512);
+  assert.ok(digest.endsWith(FOOTER));
 });
 
 test("budgets too small for complete digest markup and requirements skip compaction", () => {

@@ -19,8 +19,11 @@ const configPath = path.join(HERE, "config.json");
 const conf = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, "utf-8")) : {};
 const PORT = process.env.XINGCHI_BRIDGE_PORT || conf.port || 18445;
 const BRIDGE = `http://127.0.0.1:${PORT}`;
-const DIRECT = "https://api.xingchiapi.com/v1";
-const GATEWAY = "http://127.0.0.1:3425";
+const DIRECT_BASE = (process.env.XINGCHI_UPSTREAM || conf.upstream || "https://api.xingchiapi.com").replace(/\/+$/, "");
+const DIRECT = (process.env.XINGCHI_DIRECT || `${DIRECT_BASE}/v1`).replace(/\/+$/, "");
+const GATEWAY = process.env.XINGCHI_GATEWAY || "http://127.0.0.1:3425";
+const MODEL_ALIAS = process.env.XINGCHI_MODEL || conf.modelAlias || "gpt-6.3-astra";
+const UA = process.env.XINGCHI_UA || conf.ua || "ZCode/1.0";
 const LOG = path.join(HERE, "switch.log");
 
 function log(msg) {
@@ -64,11 +67,18 @@ async function ensureBridge() {
   }
   // 插件起不来就直接拉一个脱离进程的桥
   log("插件没拉起桥，直接后台启动");
+  let out = "ignore";
+  try {
+    out = fs.openSync(path.join(HERE, "bridge.log"), "a");
+  } catch {}
   const child = spawn(process.execPath, [path.join(HERE, "bridge.mjs")], {
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", out, out],
     windowsHide: true,
   });
+  if (typeof out === "number") {
+    try { fs.closeSync(out); } catch {}
+  }
   child.unref();
   for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1000));
@@ -86,7 +96,7 @@ async function gatewayWorks() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "xingchi/gpt-6.1-sol",
+        model: `xingchi/${MODEL_ALIAS}`,
         messages: [{ role: "user", content: "只回答两个字：通了" }],
         max_tokens: 20,
       }),
@@ -107,8 +117,8 @@ async function gatewayWorks() {
 
 function setProvider(url) {
   // provider set 会清掉 headers，每次都把 UA 补回去（走桥时无害，回滚到直连时必需）
-  magpie(["provider", "set", "xingchi", `url=${url}`, `responses=${url}`, "header.User-Agent=ZCode/1.0"]);
-  magpie(["model", "api", "xingchi/gpt-6.1-sol", "responses"]);
+  magpie(["provider", "set", "xingchi", `url=${url}`, `responses=${url}`, `header.User-Agent=${UA}`]);
+  magpie(["model", "api", `xingchi/${MODEL_ALIAS}`, "responses"]);
   log(`provider set -> ${url}（UA 已补，优先 Responses）`);
 }
 
